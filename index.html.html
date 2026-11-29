@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Virtual CNC mill (prototype 1)</title>
+<style>
+:root{--bg:#eef1f4;--ink:#14202b;--mut:#55636f;--card:#fff;--line:#cfd6dd;--acc:#1f5fbf;--accink:#fff;--bad:#a61b1b;--badbg:#fde8e8;--ok:#14633a;--okbg:#e2f5ea;--view:#dfe5ea;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12181f;--ink:#e6ebf0;--mut:#9aa8b4;--card:#1b232b;--line:#2f3a45;--acc:#6aa3ff;--accink:#0a1522;--bad:#ffb4b4;--badbg:#3a1717;--ok:#8be0b0;--okbg:#12301f;--view:#1a222a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#12181f;--ink:#e6ebf0;--mut:#9aa8b4;--card:#1b232b;--line:#2f3a45;--acc:#6aa3ff;--accink:#0a1522;--bad:#ffb4b4;--badbg:#3a1717;--ok:#8be0b0;--okbg:#12301f;--view:#1a222a;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:0 0 2px;letter-spacing:-.01em}
+.sub{margin:0 0 12px;color:var(--mut);font-size:.95rem}
+#view{height:min(52vh,380px);min-height:240px;background:var(--view);border:1px solid var(--line);border-radius:8px;touch-action:none;overflow:hidden;cursor:grab}
+#view canvas{display:block}
+.dro{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:#0b0f13;border-radius:8px;margin:8px 0;overflow:hidden}
+.dro div{padding:8px 10px;color:#ffb000;background:#0b0f13}
+.dro small{display:block;color:#9c8a55;font-size:.75rem}
+.dro b{font:600 1.15rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+.msg{padding:9px 12px;border-radius:8px;background:var(--card);border:1px solid var(--line);min-height:2.8em}
+.msg.bad{background:var(--badbg);color:var(--bad);border-color:var(--bad)}
+.msg.ok{background:var(--okbg);color:var(--ok);border-color:var(--ok)}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 8px}
+.row label{display:flex;flex-direction:column;gap:2px;font-size:.85rem;color:var(--mut);flex:1 1 200px}
+select,textarea,button{font:inherit;color:inherit}
+select{padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);min-height:44px}
+textarea{width:100%;height:210px;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--card);font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
+.btns{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0}
+button{min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button.pri{background:var(--acc);color:var(--accink);border-color:var(--acc);font-weight:600}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.note{color:var(--mut);font-size:.88rem;margin-top:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>Virtual CNC mill</h1>
+<p class="sub">Type G-code, press Run, and watch a generic 3-axis mill cut a 60 × 60 × 20 mm block. Drag to rotate; pinch or scroll to zoom.</p>
+<div id="view" aria-label="3D view of the milling machine"></div>
+<div class="dro" aria-label="Machine position">
+<div><small>X (mm)</small><b id="dx">0.00</b></div>
+<div><small>Y (mm)</small><b id="dy">0.00</b></div>
+<div><small>Z (mm)</small><b id="dz">30.00</b></div>
+<div><small>Spindle</small><b id="ds">OFF</b></div>
+</div>
+<div id="status" class="msg" role="status">Loading…</div>
+<div class="row">
+<label>Example program
+<select id="sample">
+<option value="good">Square groove (works)</option>
+<option value="rapid">Mistake: rapid move into the material</option>
+<option value="spindle">Mistake: cutting with the spindle off</option>
+</select></label>
+<label>Speed
+<select id="spd"><option value="1">1×</option><option value="5" selected>5×</option><option value="20">20×</option></select></label>
+</div>
+<textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="G-code program"></textarea>
+<div class="btns">
+<button id="run" class="pri">Run</button>
+<button id="pause">Pause</button>
+<button id="step">Step</button>
+<button id="reset">Reset</button>
+</div>
+<p class="note">Supported codes: G0, G1, G90, G91, M3, M5, M30, F and S. Program zero is the centre of the top of the block, and the cutter is 6 mm wide. Arcs (G2/G3), work offsets and the NUST machine model come in later versions.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+const st=$('status');
+function say(t,c){st.textContent=t;st.className='msg '+(c||'');}
+if(typeof THREE==='undefined'){say('The 3D library didn’t load. Check your connection and reload the page.','bad');return;}
+const HALF=30,N=60,R=3,FLOOR=-20,START={x:0,y:0,z:30},LIM={x:80,y:60,zmax:60};
+const view=$('view');
+let renderer;
+try{renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});}catch(e){say('This device can’t show the 3D view.','bad');return;}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+view.appendChild(renderer.domElement);
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(40,1,1,3000);
+scene.add(new THREE.AmbientLight(0xffffff,.75));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(150,300,200);scene.add(sun);
+function box(w,h,d,c,x,y,z,g){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:c}));m.position.set(x,y,z);(g||scene).add(m);return m;}
+box(280,24,260,0x5b6672,0,-46,0);
+box(50,210,40,0x8b96a1,0,60,-115);
+const table=new THREE.Group();scene.add(table);
+box(190,14,150,0x2a6fd6,0,-27,0,table);
+const head=new THREE.Group();scene.add(head);
+box(40,40,90,0x8b96a1,0,72,-55,head);
+const spn=new THREE.Mesh(new THREE.CylinderGeometry(20,20,50,24),new THREE.MeshLambertMaterial({color:0x44505b}));spn.position.y=55;head.add(spn);
+const tool=new THREE.Mesh(new THREE.CylinderGeometry(R,R,30,16),new THREE.MeshLambertMaterial({color:0xf59e0b}));tool.position.y=15;head.add(tool);
+const geo=new THREE.PlaneGeometry(2*HALF,2*HALF,N,N);geo.rotateX(-Math.PI/2);
+const pos=geo.attributes.position;
+table.add(new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color:0xd5dae0})));
+const side=new THREE.MeshLambertMaterial({color:0xb4bcc5}),hid=new THREE.MeshBasicMaterial({visible:false});
+const body=new THREE.Mesh(new THREE.BoxGeometry(2*HALF,-FLOOR,2*HALF),[side,side,hid,side,side,side]);body.position.y=FLOOR/2;table.add(body);
+
+let th=.7,ph=1.05,rad=430;const tgt=new THREE.Vector3(0,10,-20);
+function cam(){camera.position.set(tgt.x+rad*Math.sin(ph)*Math.sin(th),tgt.y+rad*Math.cos(ph),tgt.z+rad*Math.sin(ph)*Math.cos(th));camera.lookAt(tgt);}
+function size(){const w=view.clientWidth,h=view.clientHeight;if(!w||!h)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();}
+new ResizeObserver(size).observe(view);size();cam();
+const pts=new Map();let pd=0;
+view.addEventListener('pointerdown',e=>{pts.set(e.pointerId,[e.clientX,e.clientY]);view.setPointerCapture(e.pointerId);});
+view.addEventListener('pointermove',e=>{
+ if(!pts.has(e.pointerId))return;const o=pts.get(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);
+ if(pts.size===1){th-=(e.clientX-o[0])*.01;ph=Math.min(1.5,Math.max(.2,ph-(e.clientY-o[1])*.01));}
+ else if(pts.size===2){const a=[...pts.values()],d=Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);if(pd)rad=Math.min(900,Math.max(150,rad*pd/d));pd=d;}
+ cam();});
+const up=e=>{pts.delete(e.pointerId);pd=0;};
+view.addEventListener('pointerup',up);view.addEventListener('pointercancel',up);
+view.addEventListener('wheel',e=>{e.preventDefault();rad=Math.min(900,Math.max(150,rad*(1+e.deltaY*.001)));cam();},{passive:false});
+
+/* stock height field and collision checks */
+let dirty=false;
+function scan(tx,tz,fn){const i0=Math.round(tx+HALF),j0=Math.round(tz+HALF),r=Math.ceil(R);
+ for(let j=j0-r;j<=j0+r;j++)for(let i=i0-r;i<=i0+r;i++){
+  if(i<0||j<0||i>N||j>N)continue;const dx=i-HALF-tx,dz=j-HALF-tz;
+  if(dx*dx+dz*dz<=R*R)fn(j*(N+1)+i);}}
+function under(tx,tz){let m=-99;scan(tx,tz,k=>{const h=pos.getY(k);if(h>m)m=h;});return m;}
+function cut(tx,tz,z){scan(tx,tz,k=>{if(pos.getY(k)>z){pos.setY(k,Math.max(z,FLOOR));dirty=true;}});}
+
+/* machine state */
+let prog=[],idx=0,seg=null,running=false,stepping=false,spindleOn=false,crashed=false,done=false,cur={line:0},p={...START},last=performance.now();
+function fail(m){running=false;crashed=true;seg=null;say(m,'bad');}
+function finish(){running=false;done=true;say('Program finished with no crashes.','ok');}
+function hit(q,rapid){
+ const L='Line '+cur.line+': ';
+ if(Math.abs(q.x)>LIM.x||Math.abs(q.y)>LIM.y||q.z>LIM.zmax){fail(L+'axis travel limit reached.');return false;}
+ if(q.z<FLOOR){fail(L+'crash! The tool hit the machine table (Z went below −20).');return false;}
+ const tx=q.x,tz=-q.y,h=under(tx,tz);
+ if(h>-90&&q.z<h-.01){
+  if(rapid){fail(L+'crash! A rapid move (G0) drove the tool into the material. Use G1 with a feed rate (F) to cut.');return false;}
+  if(!spindleOn){fail(L+'crash! The spindle is off, so the tool can’t cut. Start it with M3 first.');return false;}
+  cut(tx,tz,q.z);
+ }
+ return true;}
+function move(upto){
+ while(seg.done<upto){
+  seg.done=Math.min(upto,seg.done+.5);const f=seg.done/seg.len;
+  p={x:seg.a.x+(seg.b.x-seg.a.x)*f,y:seg.a.y+(seg.b.y-seg.a.y)*f,z:seg.a.z+(seg.b.z-seg.a.z)*f};
+  if(!hit(p,seg.rapid))return false;}
+ return true;}
+function show(){table.position.set(-p.x,0,p.y);head.position.y=p.z;$('dx').textContent=p.x.toFixed(2);$('dy').textContent=p.y.toFixed(2);$('dz').textContent=p.z.toFixed(2);$('ds').textContent=spindleOn?'ON':'OFF';}
+
+/* G-code parser: returns {prog} or {err} */
+function parse(text){
+ const lines=text.split('\n'),out=[],W=/([A-Z])\s*(-?(?:\d+\.?\d*|\.\d+))/g;
+ let abs=true,mode=0,feed=0,pp={...START};
+ for(let n=0;n<lines.length;n++){
+  const raw=lines[n].trim(),s=raw.replace(/\(.*?\)/g,'').replace(/;.*/,'').toUpperCase().trim();
+  if(!s)continue;
+  const rest=s.replace(W,'').trim();
+  if(rest)return{err:'Line '+(n+1)+': can’t read “'+rest+'”.'};
+  const t={},g=[],m=[];
+  for(const [,l,v] of s.matchAll(W)){const x=parseFloat(v);if(l==='G')g.push(x);else if(l==='M')m.push(x);else t[l]=x;}
+  for(const x of g){
+   if(x===90)abs=true;else if(x===91)abs=false;else if(x===0||x===1)mode=x;
+   else if(x===17||x===21||x===54){}
+   else return{err:'Line '+(n+1)+': G'+x+' isn’t supported in this prototype yet.'};}
+  for(const x of m){
+   if(x===3||x===4)out.push({line:n+1,src:raw,type:'spin',on:true});
+   else if(x===5)out.push({line:n+1,src:raw,type:'spin',on:false});
+   else if(x===30||x===2)out.push({line:n+1,src:raw,type:'end'});
+   else if(x!==6)return{err:'Line '+(n+1)+': M'+x+' isn’t supported in this prototype yet.'};}
+  if('F' in t)feed=t.F;
+  if('X' in t||'Y' in t||'Z' in t){
+   if(mode===1&&!(feed>0))return{err:'Line '+(n+1)+': G1 needs a feed rate. Add F, for example F150.'};
+   const q={...pp};
+   for(const a of['x','y','z']){const u=a.toUpperCase();if(u in t)q[a]=abs?t[u]:pp[a]+t[u];}
+   out.push({line:n+1,src:raw,type:'move',rapid:mode===0,to:q,feed});pp=q;}
+ }
+ return{prog:out};}
+
+/* controls */
+const ta=$('code');
+const S={
+good:'; Square groove, 2 mm deep (works)\nG90 G0 X0 Y0 Z5\nM3 S1200\nG0 X-20 Y-20\nG1 Z-2 F150\nG1 X20 F300\nG1 Y20\nG1 X-20\nG1 Y-20\nG0 Z5\nM5\nM30',
+rapid:'; Mistake: rapid (G0) move into the material\nG90 G0 X0 Y0 Z5\nM3 S1200\nG0 Z-3',
+spindle:'; Mistake: cutting with the spindle off\nG90 G0 X0 Y0 Z5\nG1 Z-2 F150'};
+function reset(){
+ for(let k=0;k<pos.count;k++)pos.setY(k,0);dirty=true;
+ p={...START};prog=[];idx=0;seg=null;running=false;stepping=false;spindleOn=false;crashed=false;done=false;cur={line:0};
+ say('Ready. Press Run to start the program.','');show();}
+function go(step){
+ if(crashed||done)reset();
+ if(!prog.length){const r=parse(ta.value);if(r.err){say(r.err,'bad');return;}if(!r.prog.length){say('Add some G-code first.','bad');return;}prog=r.prog;idx=0;}
+ stepping=step;running=true;}
+$('run').onclick=()=>go(false);
+$('step').onclick=()=>go(true);
+$('pause').onclick=()=>{if(running){running=false;say('Paused. Press Run to continue.','');}};
+$('reset').onclick=reset;
+$('sample').onchange=e=>{ta.value=S[e.target.value];reset();};
+ta.addEventListener('input',()=>{if(!running)reset();});
+ta.value=S.good;reset();
+
+function tick(now){
+ const dt=Math.min((now-last)/1000,.1);last=now;
+ if(running){
+  let left=dt*Number($('spd').value);
+  for(let g=0;running&&g<200;g++){
+   if(!seg){
+    if(idx>=prog.length){finish();break;}
+    const c=prog[idx++];cur=c;say('Line '+c.line+': '+c.src,'');
+    if(c.type==='spin'){spindleOn=c.on;if(stepping)running=false;continue;}
+    if(c.type==='end'){finish();break;}
+    const len=Math.hypot(c.to.x-p.x,c.to.y-p.y,c.to.z-p.z);
+    if(len<1e-6){if(stepping)running=false;continue;}
+    seg={a:{...p},b:c.to,len,done:0,rapid:c.rapid,v:c.rapid?50:c.feed/60};
+   }
+   const need=(seg.len-seg.done)/seg.v;
+   if(!move(Math.min(seg.len,seg.done+seg.v*left)))break;
+   if(left>=need){left-=need;seg=null;if(stepping)running=false;}else break;
+  }
+ }
+ show();
+ if(dirty){pos.needsUpdate=true;geo.computeVertexNormals();dirty=false;}
+ renderer.render(scene,camera);requestAnimationFrame(tick);}
+requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
